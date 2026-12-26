@@ -1,0 +1,8 @@
+mesa-lima/
+out/
+ios-gl/toolchain/ios7-armv7.cross
+ios-gl/toolchain/pkgconfig/libdrm.pc
+*.o
+*.a
+*.tar.gz
+__pycache__/

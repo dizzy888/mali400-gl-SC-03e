@@ -2565,9 +2565,9 @@ static void bind_iosurf_slot(void *owner, int is_rb, GLuint obj_id, void *surf, 
         slot->zc_bpr = zc_bpr;
         slot->dirty = 0;
         slot->lru_seq = ++g_iosurf_lru;
-        /* Cap retained 720x1280 GL_TEXTURE_2D IOSurfaces in backboardd to 4 slots (LRU)
-         * so stale sampled/retired full-screen IOSurfaces are released promptly instead of
-         * exhausting IOS7LeoDisplay's displayBudget. */
+        /* Cap retained non-scanout 720x1280 GL_TEXTURE_2D IOSurfaces in backboardd to 12 slots
+         * (LRU) and NEVER evict a surface with bound_fpa != 0 (active FIMD0 direct-scanout
+         * swapchain surface!), preventing stale/reused Mali BO flickering across multiple apps. */
         if (!is_rb && w == 720u && h == 1280u && is_backboardd_proc()) {
             for (;;) {
                 int cnt = 0;
@@ -2578,12 +2578,12 @@ static void bind_iosurf_slot(void *owner, int is_rb, GLuint obj_id, void *surf, 
                     if (!b->used || b->owner != owner || b->is_rb || b->w != 720u || b->h != 1280u)
                         continue;
                     cnt++;
-                    if (b != slot && !b->dirty && b->lru_seq < oldest) {
+                    if (b != slot && !b->dirty && !b->bound_fpa && b->lru_seq < oldest) {
                         oldest = b->lru_seq;
                         victim = i;
                     }
                 }
-                if (cnt <= 4 || victim < 0)
+                if (cnt <= 12 || victim < 0)
                     break;
                 if (g_iosurfs[victim].pt)
                     pipe_resource_reference(&g_iosurfs[victim].pt, NULL);

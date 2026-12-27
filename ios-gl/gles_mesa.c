@@ -1113,7 +1113,8 @@ static int flush_current_fbo_iosurf(char tag)
                 src_lres->levels[0].stride == 2880u &&
                 (s->pt->format == PIPE_FORMAT_B8G8R8A8_UNORM || s->pt->format == PIPE_FORMAT_B8G8R8X8_UNORM)) {
                 uint32_t pa = (uint32_t)src_lres->bo->offset + src_lres->levels[0].offset;
-                if (pa >= 0x71400000u && pa < 0x7ec00000u && (pa & 0xfffu) == 0u) {
+                if (((pa >= 0x90400000u && pa < 0x9dc00000u) ||
+                     (pa >= 0x71400000u && pa < 0x7ec00000u)) && (pa & 0xfffu) == 0u) {
                     src_lres->bo->cacheable = false;
                     direct_pa = pa;
                 }
@@ -2159,7 +2160,7 @@ void wrap_TexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei 
                 if (packed) {
                     const uint8_t *src = (const uint8_t *)pixels;
                     for (GLsizei y = 0; y < h; y++)
-                        memcpy(packed + (size_t)y * tight, src + (size_t)y * (size_t)rbytes, tight);
+                        memcpy_neon(packed + (size_t)y * tight, src + (size_t)y * (size_t)rbytes, tight);
                     _mesa_PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
                     _mesa_PixelStorei(GL_UNPACK_ALIGNMENT, 1);
                     _mesa_TexImage2D(target, level, ifmt, w, h, border, fmt, type, packed);
@@ -2262,7 +2263,7 @@ void wrap_TexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w,
                 if (packed) {
                     const uint8_t *src = (const uint8_t *)pixels;
                     for (GLsizei row = 0; row < h; row++)
-                        memcpy(packed + (size_t)row * tight, src + (size_t)row * (size_t)rbytes, tight);
+                        memcpy_neon(packed + (size_t)row * tight, src + (size_t)row * (size_t)rbytes, tight);
                     _mesa_PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
                     _mesa_PixelStorei(GL_UNPACK_ALIGNMENT, 1);
                     _mesa_TexSubImage2D(target, level, x, y, w, h, fmt, type, packed);

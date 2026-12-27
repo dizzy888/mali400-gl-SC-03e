@@ -164,6 +164,8 @@ static void drm_klog(const char *s)
 
 static uint32_t mali_va_base(void)
 {
+    if (mali_work_pa >= 0x90400000u && mali_work_pa < 0x9dc00000u)
+        return 0x04000000u + (mali_work_pa - 0x90400000u);
     if (mali_work_pa >= 0x71400000u && mali_work_pa < 0x7ec00000u)
         return 0x04000000u + (mali_work_pa - 0x71400000u);
     if (mali_work_pa >= 0x62000000u && mali_work_pa < 0x7e000000u)
@@ -464,7 +466,7 @@ int drmIoctl(int fd, unsigned long request, void *arg)
         pthread_mutex_lock(&bo_mtx);
         uint32_t va_base = mali_va_base();
         if (!pool_va_mapped && mali_iokit_conn && mali_work_size > 0x10000u) {
-            uint32_t start_off = (mali_work_pa == 0x5f000000u || mali_work_pa == 0x71000000u) ? 0x10000u : 0u;
+            uint32_t start_off = (mali_work_pa == 0x5f000000u || mali_work_pa == 0x71000000u || mali_work_pa == 0x90000000u) ? 0x10000u : 0u;
             if (start_off == 0u && next_pool_off == 0x10000u)
                 next_pool_off = 0u;
             uint64_t in[3] = { va_base + start_off, mali_work_pa + start_off, mali_work_size - start_off };

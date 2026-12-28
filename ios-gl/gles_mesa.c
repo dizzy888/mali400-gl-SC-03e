@@ -1944,7 +1944,8 @@ static void fix_ios_tex_fmt(GLint *ifmt, GLenum *fmt, GLenum *type)
         else if (*ifmt == 0x8058 /* GL_RGBA8 */ || *ifmt == 0x93a1 /* GL_BGRA8_EXT */ ||
                  *ifmt == 0x8056 /* GL_RGBA4 */ || *ifmt == 0x8057 /* GL_RGB5_A1 */)
             *ifmt = GL_RGBA;
-        else if (*ifmt == 0x8051 /* GL_RGB8 */ || *ifmt == 0x8d62 /* GL_RGB565 */)
+        else if (*ifmt == 0x8051 /* GL_RGB8 */ || *ifmt == 0x8d62 /* GL_RGB565 */ ||
+                 *ifmt == 0x8050 /* GL_RGB5 */)
             *ifmt = GL_RGB;
         else if (*ifmt == 0x8229 /* GL_R8 */)
             *ifmt = 0x1903; /* GL_RED_EXT */
@@ -1958,6 +1959,120 @@ static void fix_ios_tex_fmt(GLint *ifmt, GLenum *fmt, GLenum *type)
             *ifmt = GL_LUMINANCE_ALPHA;
         else if (*ifmt == 0x8c43 /* GL_SRGB8_ALPHA8 */)
             *ifmt = (*fmt == 0x8c42u) ? 0x8c42 : GL_RGBA;
+    }
+}
+
+static uint32_t iosurf_get_pixel_format(void *surf)
+{
+    typedef uint32_t (*fn_t)(void *);
+    static fn_t fn = NULL;
+    static int resolved = 0;
+    if (!resolved) {
+        fn = (fn_t)dlsym(RTLD_DEFAULT, "IOSurfaceGetPixelFormat");
+        resolved = 1;
+    }
+    return (fn && surf) ? fn(surf) : 0u;
+}
+
+/* Mesa OpenGL ES 2.0 rejects Apple 16-bit reverse/BGRA types (e.g. GL_BGRA_EXT +
+ * GL_UNSIGNED_SHORT_1_5_5_5_REV 0x8366 used by iOS 7 Photos .ithmb thumbnails). */
+static int is_ios_16bit_compat(GLenum fmt, GLenum type)
+{
+    if (type == 0x8366u /* GL_UNSIGNED_SHORT_1_5_5_5_REV */ ||
+        type == 0x8365u /* GL_UNSIGNED_SHORT_4_4_4_4_REV */)
+        return 1;
+    if (fmt == 0x80e1u /* GL_BGRA_EXT */ &&
+        (type == GL_UNSIGNED_SHORT_5_5_5_1 || type == GL_UNSIGNED_SHORT_4_4_4_4))
+        return 1;
+    return 0;
+}
+
+static void convert_16bit_to_bgra8888(const uint8_t *src, size_t src_bpr,
+                                      uint32_t w, uint32_t h,
+                                      GLenum fmt, GLenum type,
+                                      int force_opaque, int invert,
+                                      uint8_t *dst)
+{
+    int is_bgra = (fmt == 0x80e1u);
+    int any_alpha = 0;
+    int any_rgb = 0;
+    for (uint32_t y = 0; y < h; y++) {
+        uint32_t sy = invert ? (h - 1u - y) : y;
+        const uint16_t *sp = (const uint16_t *)(src + (size_t)sy * src_bpr);
+        uint8_t *dp = dst + (size_t)y * (size_t)w * 4u;
+        if (type == 0x8366u /* GL_UNSIGNED_SHORT_1_5_5_5_REV */) {
+            for (uint32_t x = 0; x < w; x++) {
+                uint16_t p = sp[x];
+                uint32_t c0 = (p >> 10) & 0x1fu; /* R if BGRA, B if RGBA */
+                uint32_t c1 = (p >> 5) & 0x1fu;  /* G */
+                uint32_t c2 = p & 0x1fu;         /* B if BGRA, R if RGBA */
+                uint32_t a1 = (p >> 15) & 1u;
+                any_alpha |= (int)a1;
+                any_rgb |= (int)(p & 0x7fffu);
+                uint8_t e0 = (uint8_t)((c0 << 3) | (c0 >> 2));
+                uint8_t e1 = (uint8_t)((c1 << 3) | (c1 >> 2));
+                uint8_t e2 = (uint8_t)((c2 << 3) | (c2 >> 2));
+                uint8_t ea = (force_opaque || a1) ? 0xffu : 0x00u;
+                if (is_bgra) {
+                    dp[0] = e2; dp[1] = e1; dp[2] = e0; dp[3] = ea;
+                } else {
+                    dp[0] = e0; dp[1] = e1; dp[2] = e2; dp[3] = ea;
+                }
+                dp += 4;
+            }
+        } else if (type == 0x8365u /* GL_UNSIGNED_SHORT_4_4_4_4_REV */) {
+            for (uint32_t x = 0; x < w; x++) {
+                uint16_t p = sp[x];
+                uint32_t a4 = (p >> 12) & 0xfu;
+                uint32_t c0 = (p >> 8) & 0xfu;
+                uint32_t c1 = (p >> 4) & 0xfu;
+                uint32_t c2 = p & 0xfu;
+                uint8_t e0 = (uint8_t)((c0 << 4) | c0);
+                uint8_t e1 = (uint8_t)((c1 << 4) | c1);
+                uint8_t e2 = (uint8_t)((c2 << 4) | c2);
+                uint8_t ea = force_opaque ? 0xffu : (uint8_t)((a4 << 4) | a4);
+                if (is_bgra) {
+                    dp[0] = e2; dp[1] = e1; dp[2] = e0; dp[3] = ea;
+                } else {
+                    dp[0] = e0; dp[1] = e1; dp[2] = e2; dp[3] = ea;
+                }
+                dp += 4;
+            }
+        } else if (type == GL_UNSIGNED_SHORT_5_5_5_1) {
+            for (uint32_t x = 0; x < w; x++) {
+                uint16_t p = sp[x];
+                uint32_t c0 = (p >> 11) & 0x1fu; /* B for BGRA */
+                uint32_t c1 = (p >> 6) & 0x1fu;  /* G */
+                uint32_t c2 = (p >> 1) & 0x1fu;  /* R for BGRA */
+                uint32_t a1 = p & 1u;
+                uint8_t e0 = (uint8_t)((c0 << 3) | (c0 >> 2));
+                uint8_t e1 = (uint8_t)((c1 << 3) | (c1 >> 2));
+                uint8_t e2 = (uint8_t)((c2 << 3) | (c2 >> 2));
+                uint8_t ea = (force_opaque || a1) ? 0xffu : 0x00u;
+                dp[0] = e0; dp[1] = e1; dp[2] = e2; dp[3] = ea;
+                dp += 4;
+            }
+        } else { /* GL_UNSIGNED_SHORT_4_4_4_4 with GL_BGRA_EXT */
+            for (uint32_t x = 0; x < w; x++) {
+                uint16_t p = sp[x];
+                uint32_t c0 = (p >> 12) & 0xfu;
+                uint32_t c1 = (p >> 8) & 0xfu;
+                uint32_t c2 = (p >> 4) & 0xfu;
+                uint32_t a4 = p & 0xfu;
+                dp[0] = (uint8_t)((c0 << 4) | c0);
+                dp[1] = (uint8_t)((c1 << 4) | c1);
+                dp[2] = (uint8_t)((c2 << 4) | c2);
+                dp[3] = force_opaque ? 0xffu : (uint8_t)((a4 << 4) | a4);
+                dp += 4;
+            }
+        }
+    }
+    /* iOS XRGB1555 thumbnails (kCGImageAlphaNoneSkipFirst) leave bit 15 == 0
+     * across the entire image even when uploaded with GL_RGBA/GL_RGB5_A1. */
+    if (!force_opaque && type == 0x8366u && !any_alpha && any_rgb) {
+        size_t npx = (size_t)w * (size_t)h;
+        for (size_t i = 0; i < npx; i++)
+            dst[i * 4u + 3u] = 0xffu;
     }
 }
 
@@ -2129,6 +2244,43 @@ void wrap_TexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei 
     GLenum orig_fmt = fmt, orig_type = type;
     if (target == GL_TEXTURE_2D)
         invalidate_bound_tex_seed();
+    if (is_ios_16bit_compat(orig_fmt, orig_type)) {
+        struct mali_gles_ctx *c = fast_cur_ctx();
+        int rbytes = c ? c->unpack_row_bytes : 0;
+        if (rbytes == 0 && pixels && w > 0 && h >= 4)
+            rbytes = detect_aligned_row_stride(w, h, 2u, orig_fmt, pixels, 'I');
+        static uint32_t g_t16_log = 0;
+        if (g_t16_log < 16u) {
+            g_t16_log++;
+            mali_log("[MALI] tex16I#%u %dx%d if=0x%x f=0x%x t=0x%x rb=%d p=%d\n",
+                     g_t16_log, (int)w, (int)h, (unsigned)orig_ifmt, (unsigned)orig_fmt,
+                     (unsigned)orig_type, rbytes, pixels ? 1 : 0);
+        }
+        if (!pixels || w <= 0 || h <= 0) {
+            _mesa_TexImage2D(target, level, 0x80e1, w, h, border, 0x80e1, GL_UNSIGNED_BYTE, NULL);
+            return;
+        }
+        size_t src_bpr = (rbytes > 0 && (size_t)rbytes >= (size_t)w * 2u) ? (size_t)rbytes : ((size_t)w * 2u);
+        int force_opaque = (orig_ifmt == GL_RGB || orig_ifmt == 0x8050 ||
+                            orig_ifmt == 0x8051 || orig_ifmt == 0x8d62 || orig_fmt == GL_RGB);
+        pthread_mutex_lock(&gles_mtx);
+        uint8_t *conv = ensure_scratch((size_t)w * (size_t)h * 4u);
+        if (conv) {
+            convert_16bit_to_bgra8888((const uint8_t *)pixels, src_bpr, (uint32_t)w, (uint32_t)h,
+                                      orig_fmt, orig_type, force_opaque, 0, conv);
+            GLint prev_rl = 0, prev_al = 4;
+            _mesa_GetIntegerv(GL_UNPACK_ROW_LENGTH, &prev_rl);
+            _mesa_GetIntegerv(GL_UNPACK_ALIGNMENT, &prev_al);
+            if (prev_rl) _mesa_PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+            if (prev_al != 1) _mesa_PixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            _mesa_TexImage2D(target, level, 0x80e1, w, h, border, 0x80e1, GL_UNSIGNED_BYTE, conv);
+            if (prev_rl) _mesa_PixelStorei(GL_UNPACK_ROW_LENGTH, prev_rl);
+            if (prev_al != 1) _mesa_PixelStorei(GL_UNPACK_ALIGNMENT, prev_al);
+            pthread_mutex_unlock(&gles_mtx);
+            return;
+        }
+        pthread_mutex_unlock(&gles_mtx);
+    }
     fix_ios_tex_fmt(&ifmt, &fmt, &type);
     struct mali_gles_ctx *c = fast_cur_ctx();
     int rbytes = c ? c->unpack_row_bytes : 0;
@@ -2233,6 +2385,31 @@ void wrap_TexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w,
 {
     if (target == GL_TEXTURE_2D)
         invalidate_bound_tex_seed();
+    if (is_ios_16bit_compat(fmt, type) && pixels && w > 0 && h > 0) {
+        struct mali_gles_ctx *c = fast_cur_ctx();
+        int rbytes = c ? c->unpack_row_bytes : 0;
+        if (rbytes == 0 && h >= 4)
+            rbytes = detect_aligned_row_stride(w, h, 2u, fmt, pixels, 'S');
+        size_t src_bpr = (rbytes > 0 && (size_t)rbytes >= (size_t)w * 2u) ? (size_t)rbytes : ((size_t)w * 2u);
+        int force_opaque = (fmt == GL_RGB);
+        pthread_mutex_lock(&gles_mtx);
+        uint8_t *conv = ensure_scratch((size_t)w * (size_t)h * 4u);
+        if (conv) {
+            convert_16bit_to_bgra8888((const uint8_t *)pixels, src_bpr, (uint32_t)w, (uint32_t)h,
+                                      fmt, type, force_opaque, 0, conv);
+            GLint prev_rl = 0, prev_al = 4;
+            _mesa_GetIntegerv(GL_UNPACK_ROW_LENGTH, &prev_rl);
+            _mesa_GetIntegerv(GL_UNPACK_ALIGNMENT, &prev_al);
+            if (prev_rl) _mesa_PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+            if (prev_al != 1) _mesa_PixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            _mesa_TexSubImage2D(target, level, x, y, w, h, 0x80e1, GL_UNSIGNED_BYTE, conv);
+            if (prev_rl) _mesa_PixelStorei(GL_UNPACK_ROW_LENGTH, prev_rl);
+            if (prev_al != 1) _mesa_PixelStorei(GL_UNPACK_ALIGNMENT, prev_al);
+            pthread_mutex_unlock(&gles_mtx);
+            return;
+        }
+        pthread_mutex_unlock(&gles_mtx);
+    }
     fix_ios_tex_fmt(NULL, &fmt, &type);
     struct mali_gles_ctx *c = fast_cur_ctx();
     int rbytes = c ? c->unpack_row_bytes : 0;
@@ -2745,10 +2922,15 @@ static uint8_t swiz_texImageIOSurface(void *self, void *cmd,
     }
 
     if (target == GL_TEXTURE_2D) {
-        GLint m_ifmt = (GLint)ifmt;
-        GLenum m_fmt = (GLenum)fmt;
-        GLenum m_type = (GLenum)type;
-        fix_ios_tex_fmt(&m_ifmt, &m_fmt, &m_type);
+        uint32_t surf_fcc = iosurf_get_pixel_format(surf);
+        int conv_16bit = is_ios_16bit_compat((GLenum)fmt, (GLenum)type) ||
+                         surf_fcc == 0x4c353535u /* 'L555' */ ||
+                         surf_fcc == 0x35353531u /* '5551' */;
+        GLint m_ifmt = conv_16bit ? 0x80e1 : (GLint)ifmt;
+        GLenum m_fmt = conv_16bit ? 0x80e1u : (GLenum)fmt;
+        GLenum m_type = conv_16bit ? GL_UNSIGNED_BYTE : (GLenum)type;
+        if (!conv_16bit)
+            fix_ios_tex_fmt(&m_ifmt, &m_fmt, &m_type);
 
         struct gl_context *glctx = tls_cur_ctx->st ? tls_cur_ctx->st->ctx : NULL;
         struct gl_texture_object *texObj = glctx
@@ -2783,6 +2965,46 @@ static uint8_t swiz_texImageIOSurface(void *self, void *cmd,
             size_t bpr = nplanes > 0
                 ? IOSurfaceGetBytesPerRowOfPlane(surf, plane)
                 : IOSurfaceGetBytesPerRow(surf);
+            if (conv_16bit && base && bpr >= (size_t)w * 2u) {
+                static uint32_t g_ios16_log = 0;
+                if (g_ios16_log < 16u) {
+                    g_ios16_log++;
+                    mali_log("[MALI] ios16#%u %ux%u fcc=0x%x if=0x%x f=0x%x t=0x%x bpr=%u inv=%u\n",
+                             g_ios16_log, w, h, surf_fcc, ifmt, fmt, type, (unsigned)bpr, invert);
+                }
+                GLenum src_fmt = (surf_fcc == 0x4c353535u || surf_fcc == 0x35353531u) ? 0x80e1u : (GLenum)fmt;
+                GLenum src_type = (surf_fcc == 0x4c353535u || surf_fcc == 0x35353531u) ? 0x8366u : (GLenum)type;
+                int force_opaque = (surf_fcc == 0x4c353535u || ifmt == GL_RGB ||
+                                    ifmt == 0x8050u || ifmt == 0x8051u || fmt == GL_RGB);
+                pthread_mutex_lock(&gles_mtx);
+                uint8_t *conv = ensure_scratch((size_t)w * (size_t)h * 4u);
+                if (conv) {
+                    convert_16bit_to_bgra8888(base, bpr, w, h, src_fmt, src_type, force_opaque, (int)invert, conv);
+                    GLint prev_unpack = 4, prev_rl = 0, prev_sp = 0, prev_sr = 0;
+                    _mesa_GetIntegerv(GL_UNPACK_ALIGNMENT, &prev_unpack);
+                    _mesa_GetIntegerv(GL_UNPACK_ROW_LENGTH, &prev_rl);
+                    _mesa_GetIntegerv(GL_UNPACK_SKIP_PIXELS, &prev_sp);
+                    _mesa_GetIntegerv(GL_UNPACK_SKIP_ROWS, &prev_sr);
+                    _mesa_PixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                    if (prev_rl) _mesa_PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+                    if (prev_sp) _mesa_PixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+                    if (prev_sr) _mesa_PixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+                    int prev_lin = lima_force_linear;
+                    lima_force_linear = 1;
+                    _mesa_TexImage2D(GL_TEXTURE_2D, 0, 0x80e1, (GLsizei)w, (GLsizei)h, 0, 0x80e1, GL_UNSIGNED_BYTE, conv);
+                    lima_force_linear = prev_lin;
+                    _mesa_PixelStorei(GL_UNPACK_ALIGNMENT, prev_unpack);
+                    if (prev_rl) _mesa_PixelStorei(GL_UNPACK_ROW_LENGTH, prev_rl);
+                    if (prev_sp) _mesa_PixelStorei(GL_UNPACK_SKIP_PIXELS, prev_sp);
+                    if (prev_sr) _mesa_PixelStorei(GL_UNPACK_SKIP_ROWS, prev_sr);
+                    if (texObj)
+                        tex_pt = texObj->pt;
+                }
+                pthread_mutex_unlock(&gles_mtx);
+                IOSurfaceUnlock(surf, 1, NULL);
+                bind_iosurf_slot(owner, 0, tex_id, surf, w, h, plane, invert, m_fmt, m_type, cur_seed, tex_pt, 0u, 0u);
+                return 1;
+            }
             size_t bpp = format_bpp(m_fmt, m_type);
             size_t row_bytes = (size_t)w * bpp;
             if (base && bpr >= row_bytes) {

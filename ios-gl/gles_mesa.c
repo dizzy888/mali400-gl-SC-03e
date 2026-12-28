@@ -317,6 +317,9 @@ extern void _mesa_BindVertexArray_no_error(GLuint a);
 extern void _mesa_BlitFramebuffer_no_error(GLint sx0, GLint sy0, GLint sx1, GLint sy1,
                                            GLint dx0, GLint dy0, GLint dx1, GLint dy1,
                                            GLbitfield mask, GLenum filter);
+static void wrap_BlitFramebuffer(GLint sx0, GLint sy0, GLint sx1, GLint sy1,
+                                 GLint dx0, GLint dy0, GLint dx1, GLint dy1,
+                                 GLbitfield mask, GLenum filter);
 extern void _mesa_TexImage2D_no_error(GLenum t, GLint lvl, GLint ifmt, GLsizei w, GLsizei h,
                                       GLint b, GLenum fmt, GLenum type, const void *px);
 extern GLint _mesa_GetUniformLocation_no_error(GLuint prog, const GLchar *name);
@@ -398,11 +401,11 @@ static void mali_ensure_current_by_gli(void *gli_ctx)
                 else if (fn == (void *)_mesa_StencilMaskSeparate) fn = (void *)_mesa_StencilMaskSeparate_no_error;
                 else if (fn == (void *)_mesa_DepthFunc) fn = (void *)_mesa_DepthFunc_no_error;
                 else if (fn == (void *)_mesa_BindVertexArray) fn = (void *)_mesa_BindVertexArray_no_error;
-                else if (fn == (void *)_mesa_BlitFramebuffer) fn = (void *)_mesa_BlitFramebuffer_no_error;
                 else if (fn == (void *)_mesa_GetUniformLocation) fn = (void *)_mesa_GetUniformLocation_no_error;
                 else if (fn == (void *)_mesa_MapBufferRange) fn = (void *)_mesa_MapBufferRange_no_error;
                 else if (fn == (void *)_mesa_UnmapBuffer) fn = (void *)_mesa_UnmapBuffer_no_error;
             }
+            if (fn == (void *)_mesa_BlitFramebuffer) fn = (void *)wrap_BlitFramebuffer;
             g_tramp_targets[i] = fn;
         }
         __asm__ volatile("dmb ish" ::: "memory");
@@ -1899,27 +1902,37 @@ void wrap_DrawElements(GLenum mode, GLsizei count, GLenum type, const void *indi
     mark_current_fbo_dirty();
 }
 
+static void wrap_BlitFramebuffer(GLint sx0, GLint sy0, GLint sx1, GLint sy1,
+                                 GLint dx0, GLint dy0, GLint dx1, GLint dy1,
+                                 GLbitfield mask, GLenum filter)
+{
+    if (is_backboardd_proc())
+        _mesa_BlitFramebuffer_no_error(sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, mask, filter);
+    else
+        ((void (*)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum))_mesa_BlitFramebuffer)(
+            sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, mask, filter);
+    mark_current_fbo_dirty();
+}
+
 void wrap_Flush(void)
 {
     struct mali_gles_ctx *c = fast_cur_ctx();
-    /* On iOS 9.3.5 (m0xnu), frame-end glFlush() runs with bound_fbo == 0.
-     * On iOS 7.1.2 (SC-03E), CARenderServer keeps the 720x1280 scanout FBO bound
-     * during frame-end glFlush() right before IOMobileFramebufferSwapSubmit();
-     * flush scanout FBOs immediately, while still skipping mid-frame flushes on
-     * small offscreen FBOs. */
+    /* On iOS 7.1.2 (SC-03E), flush immediately whenever ANY IOSurface owned by
+     * backboardd is dirty (720x1280 scanout OR offscreen Control Center / blur
+     * IOSurface), while still avoiding redundant flushes on non-IOSurface FBOs. */
     if (is_backboardd_proc() && c && c->bound_fbo != 0) {
-        int has_dirty_scanout = 0;
+        int has_dirty_iosurf = 0;
         void *owner = ctx_owner(c);
         pthread_mutex_lock(&gles_mtx);
         for (int i = 0; i < g_iosurf_hi; i++) {
             if (g_iosurfs[i].used && g_iosurfs[i].owner == owner &&
-                g_iosurfs[i].dirty && g_iosurfs[i].w == 720u && g_iosurfs[i].h == 1280u) {
-                has_dirty_scanout = 1;
+                g_iosurfs[i].dirty) {
+                has_dirty_iosurf = 1;
                 break;
             }
         }
         pthread_mutex_unlock(&gles_mtx);
-        if (!has_dirty_scanout)
+        if (!has_dirty_iosurf)
             return;
     }
     if (!flush_current_fbo_iosurf('F'))

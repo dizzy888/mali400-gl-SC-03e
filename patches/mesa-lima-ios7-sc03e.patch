@@ -137,14 +137,14 @@ index 03916bf..8ebc7fc 100644
     lima_job_add_bo(job, LIMA_PIPE_PP, src_res->bo, LIMA_SUBMIT_BO_READ);
     _mesa_hash_table_insert(ctx->write_jobs, &dst_res->base, job);
 diff --git a/src/gallium/drivers/lima/lima_bo.c b/src/gallium/drivers/lima/lima_bo.c
-index 4b1a78d..a3bc1f6 100644
+index 4b1a78d..891c259 100644
 --- a/src/gallium/drivers/lima/lima_bo.c
 +++ b/src/gallium/drivers/lima/lima_bo.c
 @@ -75,11 +75,16 @@ void lima_bo_table_fini(struct lima_screen *screen)
     _mesa_hash_table_destroy(screen->bo_flink_names, NULL);
  }
  
-+#define LIMA_BO_CACHE_MAX_BYTES (16u * 1024u * 1024u)
++#define LIMA_BO_CACHE_MAX_BYTES (24u * 1024u * 1024u)
 +static uint32_t bo_cache_bytes = 0;
 +static int ext_bo_seq = 0;
 +
@@ -1451,7 +1451,7 @@ index 176726a..0181bef 100644
        job->dump, ctx->vs->bo->map, ctx->vs->state.shader_size, false,
        "add vs at va %x\n", ctx->vs->bo->va);
 diff --git a/src/gallium/drivers/lima/lima_job.c b/src/gallium/drivers/lima/lima_job.c
-index 8e803f7..91e13f4 100644
+index 8e803f7..1a34bd4 100644
 --- a/src/gallium/drivers/lima/lima_job.c
 +++ b/src/gallium/drivers/lima/lima_job.c
 @@ -108,28 +108,47 @@ lima_job_create(struct lima_context *ctx,
@@ -1773,12 +1773,12 @@ index 8e803f7..91e13f4 100644
  lima_flush_previous_job_writing_resource(
     struct lima_context *ctx, struct pipe_resource *prsc)
  {
-+   uint32_t n = ctx->write_jobs->entries;
-+   if (n == 0)
++   if (ctx->write_jobs->entries == 0)
 +      return;
-+   if (n == 1 && ctx->job && (ctx->job->resolve & PIPE_CLEAR_COLOR0) &&
-+       !(ctx->job->resolve & (PIPE_CLEAR_DEPTH | PIPE_CLEAR_STENCIL)) &&
-+       ctx->job->key.cbuf.texture)
++   if (ctx->write_jobs->entries == 1 && ctx->job &&
++       ctx->job->key.cbuf.texture == prsc &&
++       (ctx->job->resolve & PIPE_CLEAR_COLOR0) &&
++       !(ctx->job->resolve & (PIPE_CLEAR_DEPTH | PIPE_CLEAR_STENCIL)))
 +      return;
 +
     struct hash_entry *entry = _mesa_hash_table_search(ctx->write_jobs, prsc);
@@ -1950,7 +1950,7 @@ index 6399c6a..8213176 100644
     ralloc_free(so);
  }
 diff --git a/src/gallium/drivers/lima/lima_resource.c b/src/gallium/drivers/lima/lima_resource.c
-index bb1a314..19fa03a 100644
+index bb1a314..fb0c6bf 100644
 --- a/src/gallium/drivers/lima/lima_resource.c
 +++ b/src/gallium/drivers/lima/lima_resource.c
 @@ -132,6 +132,8 @@ setup_miptree(struct lima_resource *res,
@@ -2024,6 +2024,20 @@ index bb1a314..19fa03a 100644
     unsigned width, height;
     bool has_user_modifiers = true;
     bool align_to_tile = false;
+@@ -599,9 +630,13 @@ lima_transfer_map(struct pipe_context *pctx,
+ 
+       lima_bo_unreference(res->bo);
+       res->bo = new_bo;
++      extern uint32_t lima_next_bo_gen(void);
++      res->bo_gen = lima_next_bo_gen();
+ 
+       if (pres->bind & PIPE_BIND_VERTEX_BUFFER)
+          ctx->dirty |= LIMA_CONTEXT_DIRTY_VERTEX_BUFF;
++      if (pres->target != PIPE_BUFFER)
++         ctx->dirty |= LIMA_CONTEXT_DIRTY_TEXTURES;
+ 
+       bo = res->bo;
+    }
 diff --git a/src/gallium/drivers/lima/lima_resource.h b/src/gallium/drivers/lima/lima_resource.h
 index 1c61519..823feba 100644
 --- a/src/gallium/drivers/lima/lima_resource.h

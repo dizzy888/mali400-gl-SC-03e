@@ -653,6 +653,7 @@ int drmIoctl(int fd, unsigned long request, void *arg)
             pthread_mutex_lock(&bo_mtx);
             g_submitting++;
             pthread_mutex_unlock(&bo_mtx);
+            __asm__ volatile("dmb sy" ::: "memory");
             if (tls_has_gp) {
                 memcpy(gpp.gp, tls_gp, sizeof(gpp.gp));
                 gp_nr = tls_gp_nr_bos;

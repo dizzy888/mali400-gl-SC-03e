@@ -1126,9 +1126,12 @@ static int flush_current_fbo_iosurf(char tag)
                 if (!finished) {
                     _mesa_Flush();
                     /* Ensure Mali PP finishes writing this scanout buffer before
-                     * FIMD0 flips to direct_pa, eliminating Control Center and
-                     * Settings mid-frame tile/component flicker. */
-                    mali_wait_seq(mali_get_last_enq_seq());
+                     * FIMD0 flips to direct_pa on finish/present paths (eliminates
+                     * Control Center / Settings component flicker). On mid-frame
+                     * glFlush ('F'), keep CPU/GPU overlapped — IOS7LeoDisplay.cpp
+                     * still awaits directSeq before FIMD0 flips. */
+                    if (tag != 'F')
+                        mali_wait_seq(mali_get_last_enq_seq());
                     finished = 1;
                 }
                 uint32_t cur_sid = (uint32_t)IOSurfaceGetID(s->surf);
@@ -1921,22 +1924,25 @@ static void wrap_BlitFramebuffer(GLint sx0, GLint sy0, GLint sx1, GLint sy1,
 void wrap_Flush(void)
 {
     struct mali_gles_ctx *c = fast_cur_ctx();
-    /* On iOS 7.1.2 (SC-03E), flush immediately whenever ANY IOSurface owned by
-     * backboardd is dirty (720x1280 scanout OR offscreen Control Center / blur
-     * IOSurface), while still avoiding redundant flushes on non-IOSurface FBOs. */
+    /* On iOS 7.1.2 (SC-03E), flush immediately only when the 720x1280 scanout
+     * IOSurface is dirty; avoid forcing mid-frame GPU flushes on small offscreen
+     * blur/CC/NC IOSurfaces (Mesa Lima flushes them automatically via
+     * lima_flush_previous_job_writing_resource before they are sampled). This
+     * eliminates 20+ redundant GPU submissions/frame and mid-frame scanout
+     * binding of half-rendered dimmed backdrops. */
     if (is_backboardd_proc() && c && c->bound_fbo != 0) {
-        int has_dirty_iosurf = 0;
+        int has_dirty_scanout = 0;
         void *owner = ctx_owner(c);
         pthread_mutex_lock(&gles_mtx);
         for (int i = 0; i < g_iosurf_hi; i++) {
             if (g_iosurfs[i].used && g_iosurfs[i].owner == owner &&
-                g_iosurfs[i].dirty) {
-                has_dirty_iosurf = 1;
+                g_iosurfs[i].dirty && g_iosurfs[i].w == 720u && g_iosurfs[i].h == 1280u) {
+                has_dirty_scanout = 1;
                 break;
             }
         }
         pthread_mutex_unlock(&gles_mtx);
-        if (!has_dirty_iosurf)
+        if (!has_dirty_scanout)
             return;
     }
     if (!flush_current_fbo_iosurf('F'))

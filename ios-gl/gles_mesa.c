@@ -1931,18 +1931,19 @@ void wrap_Flush(void)
      * eliminates 20+ redundant GPU submissions/frame and mid-frame scanout
      * binding of half-rendered dimmed backdrops. */
     if (is_backboardd_proc() && c && c->bound_fbo != 0) {
-        int has_dirty_scanout = 0;
+        int bound_is_scanout = 0;
         void *owner = ctx_owner(c);
         pthread_mutex_lock(&gles_mtx);
         for (int i = 0; i < g_iosurf_hi; i++) {
             if (g_iosurfs[i].used && g_iosurfs[i].owner == owner &&
-                g_iosurfs[i].dirty && g_iosurfs[i].w == 720u && g_iosurfs[i].h == 1280u) {
-                has_dirty_scanout = 1;
+                g_iosurfs[i].dirty && g_iosurfs[i].w == 720u && g_iosurfs[i].h == 1280u &&
+                find_fbo_for_iosurf_locked(c, g_iosurfs[i].is_rb, g_iosurfs[i].obj_id) == c->bound_fbo) {
+                bound_is_scanout = 1;
                 break;
             }
         }
         pthread_mutex_unlock(&gles_mtx);
-        if (!has_dirty_scanout)
+        if (!bound_is_scanout)
             return;
     }
     if (!flush_current_fbo_iosurf('F'))

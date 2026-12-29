@@ -1125,6 +1125,10 @@ static int flush_current_fbo_iosurf(char tag)
             if (direct_pa) {
                 if (!finished) {
                     _mesa_Flush();
+                    /* Ensure Mali PP finishes writing this scanout buffer before
+                     * FIMD0 flips to direct_pa, eliminating Control Center and
+                     * Settings mid-frame tile/component flicker. */
+                    mali_wait_seq(mali_get_last_enq_seq());
                     finished = 1;
                 }
                 uint32_t cur_sid = (uint32_t)IOSurfaceGetID(s->surf);
